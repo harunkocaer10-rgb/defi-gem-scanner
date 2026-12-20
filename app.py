@@ -5,8 +5,8 @@ import requests
 import pandas as pd
 
 st.set_page_config(page_title="Early-Token On-Chain Gem Scanner", layout="wide")
-st.title("💎 Early-Token On-Chain Gem Scanner (v5.0)")
-st.caption("Findet unterbewertete Projekte MIT eigenem Token: Niedrige MCap im Vergleich zu TVL & echten Gebühren.")
+st.title("💎 Early-Token On-Chain Gem Scanner (v5.1)")
+st.caption("Zeigt gezielt Projekte MIT Token, die alle 3 Qualitäts-Regeln erfüllen (Revenue > 0, Fees/MCap ≥ 20 %, MCap/Kapital ≤ 1.0, 7d TVL > 0 %).")
 
 WATCHLIST_FILE = "watchlist.json"
 
@@ -64,21 +64,19 @@ with st.spinner("Scanne alle Token-Projekte auf DeFiLlama..."):
 watchlist = load_watchlist()
 
 # --- Seitenleiste: Filter für frühe Token-Projekte ---
-st.sidebar.header("🎯 Early-Token Filter")
+st.sidebar.header("🎯 Qualitäts-Filter")
+strict_golden_rule = st.sidebar.checkbox("🔥 Nur Top-Gems (Alle 3 Regeln erfüllen)", value=True)
 only_watchlist = st.sidebar.checkbox("⭐ Nur meine Merkliste anzeigen", value=False)
-require_token = st.sidebar.checkbox("🪙 Nur Projekte MIT eigenem Token (MCap > 0)", value=True)
 exclude_subprotocols = st.sidebar.checkbox("Unter-Produkte (V2/V3/Pro) ausblenden", value=True)
 exclude_cex = st.sidebar.checkbox("Zentrale Börsen (CEX) ausblenden", value=True)
 
-st.sidebar.subheader("💰 Bewertungs-Grenzen (Early Stage)")
+st.sidebar.subheader("💰 Bewertungs- & Umsatz-Grenzen")
 min_mcap = st.sidebar.number_input("Mindest-MCap ($)", value=1_000_000, step=1_000_000)
 max_mcap = st.sidebar.number_input("Maximal-MCap ($)", value=150_000_000, step=10_000_000)
-max_mcap_tvl = st.sidebar.slider("Max. MCap / Kapital-Verhältnis (niedriger = günstiger)", 0.1, 10.0, 2.5, 0.1)
-
-st.sidebar.subheader("📈 Wachstum & Einnahmen")
+max_mcap_tvl = st.sidebar.slider("Max. MCap / Kapital-Verhältnis", 0.1, 5.0, 1.0, 0.1)
+min_fees_mcap = st.sidebar.slider("Min. Fees / MCap (Jahr %)", 0, 200, 20, 5)
 min_tvl = st.sidebar.number_input("Mindest-TVL ($)", value=1_000_000, step=500_000)
-min_7d = st.sidebar.slider("Min. 7-Tage TVL-Wachstum (%)", min_value=-50, max_value=200, value=5)
-only_with_fees = st.sidebar.checkbox("Nur Projekte mit echten Fees (> 0 $)", value=True)
+min_7d = st.sidebar.slider("Min. 7-Tage TVL-Wachstum (%)", min_value=-50, max_value=200, value=1)
 
 all_chains = sorted({c for p in protocols for c in p.get("chains", [])})
 selected_chains = st.sidebar.multiselect("Chains filtern (leer = alle)", all_chains)
@@ -92,7 +90,6 @@ for p in protocols:
     name = p.get("name") or ""
     symbol = p.get("symbol") or ""
     parent_raw = p.get("parentProtocol") or ""
-    parent_clean = parent_raw.replace("parent#", "").replace("-", " ").title() if parent_raw else "Eigenständig"
 
     tvl = p.get("tvl") or 0
     mcap = p.get("mcap") or 0
@@ -111,6 +108,7 @@ for p in protocols:
     fees_7d = fees_map.get(name.lower()) or 0
     rev_7d = rev_map.get(name.lower()) or 0
     ratio = round(mcap / effective_capital, 2) if (mcap > 0 and effective_capital > 0) else None
+    fees_to_mcap = ((fees_7d * 52) / mcap * 100) if (mcap > 0 and fees_7d > 0) else 0.0
 
     if only_watchlist:
         if name not in watchlist:
@@ -120,29 +118,28 @@ for p in protocols:
             continue
         if exclude_subprotocols and parent_raw:
             continue
-        if require_token and mcap <= 0:
+        if mcap <= 0:
             continue
-        if mcap > 0 and not (min_mcap <= mcap <= max_mcap):
+        if not (min_mcap <= mcap <= max_mcap):
             continue
         if effective_capital < min_tvl:
             continue
-        if ratio is not None and ratio > max_mcap_tvl:
+        if ratio is None or ratio > max_mcap_tvl:
             continue
         if c7 is None or c7 < min_7d:
             continue
-        if only_with_fees and fees_7d <= 0:
-            continue
+        if strict_golden_rule:
+            if rev_7d <= 0:
+                continue
+            if fees_to_mcap < min_fees_mcap:
+                continue
         if selected_chains and not any(c in selected_chains for c in chains):
             continue
         if selected_cats and cat not in selected_cats:
             continue
 
-    # Jährliche Gebühren im Verhältnis zur Marktkapitalisierung (wie günstig ist der Token im Vergleich zum Umsatz?)
-    fees_to_mcap = ((fees_7d * 52) / mcap * 100) if (mcap > 0 and fees_7d > 0) else 0.0
-
     # Early-Token Gem-Score (0 bis 100 Punkte)
     score = 0
-    # 1. Unterbewertung MCap/Kapital (max 35 Punkte)
     if ratio is not None:
         if ratio <= 0.3:
             score += 35
@@ -152,12 +149,10 @@ for p in protocols:
             score += 20
         elif ratio <= 2.0:
             score += 10
-    # 2. Echter Cashflow im Verhältnis zur MCap (max 35 Punkte)
     if fees_to_mcap > 0:
         score += min(fees_to_mcap * 0.7, 25)
     if rev_7d > 0:
         score += 10
-    # 3. Aktuelles TVL-Wachstum 7d + 24h (max 30 Punkte)
     if c7 is not None:
         score += min(max(c7, 0) * 0.4, 22)
     if c1 is not None:
@@ -189,7 +184,7 @@ for p in protocols:
 df = pd.DataFrame(rows)
 
 col1, col2, col3, col4 = st.columns(4)
-col1.metric("Gefundene Token-Gems", len(df))
+col1.metric("Qualitäts-Gems gefunden", len(df))
 col2.metric("Unterbewertet (MCap < TVL)", int((df["MCap/Kapital"] < 1.0).sum()) if not df.empty else 0)
 col3.metric("Mit echtem Revenue (7d > 0)", int((df["Revenue 7d ($)"] > 0).sum()) if not df.empty else 0)
 col4.metric("Top Gem-Score", f"{df['Gem-Score'].max():.1f} / 100" if not df.empty else "-")
@@ -227,10 +222,10 @@ if not df.empty:
 
     csv = df.to_csv(index=False).encode("utf-8")
     st.download_button(
-        label="📥 Token-Gems als CSV herunterladen",
+        label="📥 Qualitäts-Gems als CSV herunterladen",
         data=csv,
-        file_name="early_token_gems_v5.csv",
+        file_name="quality_token_gems_v5_1.csv",
         mime="text/csv",
     )
 else:
-    st.info("Keine Treffer – erhöhe links z. B. 'Max. MCap / Kapital-Verhältnis' oder senke 'Min. 7-Tage TVL-Wachstum'.")
+    st.info("Aktuell erfüllt kein Projekt alle 3 strengen Regeln gleichzeitig – lockere links z. B. 'Max. MCap / Kapital' oder 'Min. Fees / MCap'.")
